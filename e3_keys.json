@@ -1,0 +1,511 @@
+{
+  "protocol": {
+    "name": "E3 Radio KV Protocol",
+    "frame_preamble": "0xE3",
+    "max_payload_bytes": 1023,
+    "crc": "CRC-24Q (poly 0x1864CFB)"
+  },
+  "enums": {
+    "cmd_type": {
+      "description": "Command type -- determines direction and semantics of a KV transfer",
+      "values": [
+        { "value": 0, "name": "SET", "description": "Write/setting a value (client -> server)" },
+        { "value": 1, "name": "GET", "description": "Read/request a value (client -> server)" },
+        { "value": 2, "name": "ACK", "description": "Acknowledgement of successful SET/GET" },
+        { "value": 3, "name": "NACK", "description": "Negative acknowledgement (error/unknown key)" }
+      ]
+    },
+    "data_unit": {
+      "description": "Payload data type and encoding",
+      "values": [
+        { "value": 0, "name": "BYTE", "bytes": 1, "description": "Single byte (uint8)" },
+        { "value": 1, "name": "BOOL", "bytes": 1, "description": "Boolean (0=false, 1=true)" },
+        { "value": 2, "name": "INT16", "bytes": 2, "description": "16-bit signed integer, little-endian" },
+        { "value": 3, "name": "INT32", "bytes": 4, "description": "32-bit signed integer, little-endian" },
+        { "value": 4, "name": "FLOAT32", "bytes": 4, "description": "IEEE 754 single-precision float, little-endian" },
+        { "value": 5, "name": "INT64", "bytes": 8, "description": "64-bit signed integer, little-endian" },
+        { "value": 6, "name": "DOUBLE", "bytes": 8, "description": "IEEE 754 double-precision float, little-endian" },
+        { "value": 7, "name": "CHAR", "bytes": 1, "description": "Single ASCII character" }
+      ]
+    },
+    "key_ranges": {
+      "description": "Key address space allocation",
+      "ranges": [
+        { "range": "0x0000-0x00FF", "name": "Error", "flush": "immediate", "description": "Error codes from LL board and ROS" },
+        { "range": "0x0100-0x01FF", "name": "State", "flush": "batch", "description": "System state keys" },
+        { "range": "0x0200-0x02FF", "name": "Command", "flush": "immediate", "description": "Reserved for future command keys (ESPHome -> ROS)" },
+        { "range": "0x0300-0x03FF", "name": "Action", "flush": "immediate", "description": "Behavior-specific actions from mower_logic" },
+        { "range": "0x0400-0x04FF", "name": "Sensor", "flush": "batch", "description": "Hardware sensor readings from monitoring" },
+        { "range": "0x0500-0x08FF", "name": "Telemetry", "flush": "batch", "description": "RobotState telemetry aggregated from all sources" }
+      ]
+    },
+    "robot_state": {
+      "description": "Raw uint8 state value from high_level_status.state field (HighLevelStatus.msg). Sent directly as telemetry key 0x0807 payload without any string-to-byte conversion.",
+      "values": [
+        { "value": 0, "name": "NULL", "description": "Uninitialized / no active behavior" },
+        { "value": 1, "name": "IDLE", "description": "Robot idle, waiting for action" },
+        { "value": 2, "name": "AUTONOMOUS", "description": "Any autonomous behavior (mowing, docking, undocking, debug, perimeter-docking)" },
+        { "value": 3, "name": "RECORDING", "description": "Area recording behavior" }
+      ]
+    },
+    "emergency_bits": {
+      "description": "Emergency bitmask for telemetry key 0x0805. 32-bit value: upper 16 bits (16-31) = high-level ROS emergency, lower 16 bits (0-15) = low-level LL board emergency. HL and LL use DIFFERENT bit mappings.",
+      "bit_structure": {
+        "high_level": {
+          "description": "Upper 16 bits (bits 16-31): ROS high-level emergency sources from EmergencyModeSrv.srv. Source variable: emergency_high_level_bits (uint8) in mower_comms.cpp, published via Status.emergency_high_level.",
+          "bits": [
+            { "bit": 16, "hl_bit": 0, "name": "ESC", "description": "ESC (Electronic Speed Controller) fault" },
+            { "bit": 17, "hl_bit": 1, "name": "LOW_BATTERY", "description": "Battery level below critical threshold" },
+            { "bit": 18, "hl_bit": 2, "name": "POSE", "description": "Pose/positioning error (lost localization)" },
+            { "bit": 19, "hl_bit": 3, "name": "GPS", "description": "GPS signal loss or poor accuracy" },
+            { "bit": 20, "hl_bit": 4, "name": "TEMPERATURE", "description": "Component overheating (ESC/motor)" },
+            { "bit": 21, "hl_bit": 5, "name": "STATUS_TIMEOUT", "description": "LL status message timeout (no response)" },
+            { "bit": 22, "hl_bit": 6, "name": "BEHAVIOR", "description": "Behavior-level error (navigation failure)" },
+            { "bit": 23, "hl_bit": 7, "name": "RESERVED", "description": "Reserved for future use" }
+          ]
+        },
+        "low_level": {
+          "description": "Lower 16 bits (bits 0-15): LL board hardware emergency sources from ll_status.emergency_bitmask (ll_datatypes.h). Source variable: emergency_low_level_bits (uint8) in mower_comms.cpp, published via Status.emergency_low_level.",
+          "bits": [
+            { "bit": 0, "ll_bit": 0, "name": "UNUSED", "description": "Unused (reserved)" },
+            { "bit": 1, "ll_bit": 1, "name": "CONTACT1", "description": "Emergency contact 0 active (kill switch / E-stop button)" },
+            { "bit": 2, "ll_bit": 2, "name": "CONTACT2", "description": "Emergency contact 1 active" },
+            { "bit": 3, "ll_bit": 3, "name": "CONTACT3", "description": "Emergency contact 2 active" },
+            { "bit": 4, "ll_bit": 4, "name": "CONTACT4", "description": "Emergency contact 3 active" },
+            { "bit": 5, "ll_bit": 5, "name": "ROS_TIMEOUT", "description": "LL board detected ROS has gone silent" },
+            { "bit": 6, "ll_bit": 6, "name": "HIGH_LEVEL", "description": "LL board received high-level emergency from heartbeat" },
+            { "bit": 7, "ll_bit": 7, "name": "BATTERY_EMPTY", "description": "LL board detected battery empty" }
+          ]
+        }
+      }
+    }
+  },
+  "keys": {
+    "state": [
+      {
+        "key": "0x0100",
+        "name": "ACTION_LIST",
+        "description": "List of available action keys. Payload is a sequence of uint16 action keys (big-endian, 2 bytes each). Sent on startup and when action list changes.",
+        "data_unit": "BYTE",
+        "payload_size": "variable (2 bytes per action key)"
+      }
+    ],
+    "actions": [
+      {
+        "key": "0x0300",
+        "name": "IDLE_START_MOWING",
+        "description": "Start mowing from idle state. No payload.",
+        "behavior": "IdleBehavior",
+        "payload_size": 0
+      },
+      {
+        "key": "0x0301",
+        "name": "IDLE_START_AREA_RECORDING",
+        "description": "Start area recording mode from idle. No payload.",
+        "behavior": "IdleBehavior",
+        "payload_size": 0
+      },
+      {
+        "key": "0x0302",
+        "name": "IDLE_START_MANUAL_MODE",
+        "description": "Start manual control mode from idle. No payload.",
+        "behavior": "IdleBehavior",
+        "payload_size": 0
+      },
+      {
+        "key": "0x0303",
+        "name": "IDLE_START_DEBUG",
+        "description": "Start debug mode from idle. No payload.",
+        "behavior": "IdleBehavior",
+        "payload_size": 0
+      },
+      {
+        "key": "0x0320",
+        "name": "MANUAL_START_MOWING",
+        "description": "Start mowing in manual mode. No payload.",
+        "behavior": "ManualBehavior",
+        "payload_size": 0
+      },
+      {
+        "key": "0x0321",
+        "name": "MANUAL_STOP_MOWING",
+        "description": "Stop mowing in manual mode. No payload.",
+        "behavior": "ManualBehavior",
+        "payload_size": 0
+      },
+      {
+        "key": "0x0322",
+        "name": "MANUAL_START_AREA_RECORDING",
+        "description": "Start area recording from manual mode. No payload.",
+        "behavior": "ManualBehavior",
+        "payload_size": 0
+      },
+      {
+        "key": "0x0323",
+        "name": "MANUAL_START_DOCKING",
+        "description": "Start docking from manual mode. No payload.",
+        "behavior": "ManualBehavior",
+        "payload_size": 0
+      },
+      {
+        "key": "0x0324",
+        "name": "MANUAL_ABORT",
+        "description": "Abort manual mode. No payload.",
+        "behavior": "ManualBehavior",
+        "payload_size": 0
+      },
+      {
+        "key": "0x0340",
+        "name": "RECORD_START",
+        "description": "Start recording area points. No payload.",
+        "behavior": "AreaRecordingBehavior",
+        "payload_size": 0
+      },
+      {
+        "key": "0x0341",
+        "name": "RECORD_STOP",
+        "description": "Stop recording area points. No payload.",
+        "behavior": "AreaRecordingBehavior",
+        "payload_size": 0
+      },
+      {
+        "key": "0x0342",
+        "name": "RECORD_SAVE_NAVIGATION",
+        "description": "Save recorded area as navigation area. No payload.",
+        "behavior": "AreaRecordingBehavior",
+        "payload_size": 0
+      },
+      {
+        "key": "0x0343",
+        "name": "RECORD_SAVE_MOWING",
+        "description": "Save recorded area as mowing area. No payload.",
+        "behavior": "AreaRecordingBehavior",
+        "payload_size": 0
+      },
+      {
+        "key": "0x0344",
+        "name": "RECORD_SAVE_PROHIBITED",
+        "description": "Save recorded area as prohibited area. No payload.",
+        "behavior": "AreaRecordingBehavior",
+        "payload_size": 0
+      },
+      {
+        "key": "0x0345",
+        "name": "RECORD_EXIT",
+        "description": "Exit recording mode without saving. No payload.",
+        "behavior": "AreaRecordingBehavior",
+        "payload_size": 0
+      },
+      {
+        "key": "0x0346",
+        "name": "RECORD_DISCARD",
+        "description": "Discard recorded area. No payload.",
+        "behavior": "AreaRecordingBehavior",
+        "payload_size": 0
+      },
+      {
+        "key": "0x0347",
+        "name": "RECORD_DOCK",
+        "description": "Record docking point. No payload.",
+        "behavior": "AreaRecordingBehavior",
+        "payload_size": 0
+      },
+      {
+        "key": "0x0348",
+        "name": "RECORD_AUTO_ENABLE",
+        "description": "Enable automatic point collecting. No payload.",
+        "behavior": "AreaRecordingBehavior",
+        "payload_size": 0
+      },
+      {
+        "key": "0x0349",
+        "name": "RECORD_AUTO_DISABLE",
+        "description": "Disable automatic point collecting. No payload.",
+        "behavior": "AreaRecordingBehavior",
+        "payload_size": 0
+      },
+      {
+        "key": "0x034A",
+        "name": "RECORD_COLLECT_POINT",
+        "description": "Collect a single point. No payload.",
+        "behavior": "AreaRecordingBehavior",
+        "payload_size": 0
+      },
+      {
+        "key": "0x034B",
+        "name": "RECORD_CANCEL_DOCK",
+        "description": "Cancel recording docking point. No payload.",
+        "behavior": "AreaRecordingBehavior",
+        "payload_size": 0
+      },
+      {
+        "key": "0x0360",
+        "name": "DOCKING_ABORT",
+        "description": "Abort docking procedure. No payload.",
+        "behavior": "DockingBehavior",
+        "payload_size": 0
+      },
+      {
+        "key": "0x0380",
+        "name": "UNDOCKING_ABORT",
+        "description": "Abort undocking procedure. No payload.",
+        "behavior": "UndockingBehavior",
+        "payload_size": 0
+      },
+      {
+        "key": "0x03A0",
+        "name": "DEBUG_ABORT",
+        "description": "Abort debug mode. No payload.",
+        "behavior": "DebugBehavior",
+        "payload_size": 0
+      },
+      {
+        "key": "0x03C0",
+        "name": "MOWING_PAUSE",
+        "description": "Pause mowing. No payload.",
+        "behavior": "MowingBehavior",
+        "payload_size": 0
+      },
+      {
+        "key": "0x03C1",
+        "name": "MOWING_CONTINUE",
+        "description": "Continue mowing after pause. No payload.",
+        "behavior": "MowingBehavior",
+        "payload_size": 0
+      },
+      {
+        "key": "0x03C2",
+        "name": "MOWING_ABORT",
+        "description": "Stop mowing and return to idle. No payload.",
+        "behavior": "MowingBehavior",
+        "payload_size": 0
+      },
+      {
+        "key": "0x03C3",
+        "name": "MOWING_SKIP_AREA",
+        "description": "Skip current area. No payload.",
+        "behavior": "MowingBehavior",
+        "payload_size": 0
+      },
+      {
+        "key": "0x03C4",
+        "name": "MOWING_SKIP_PATH",
+        "description": "Skip current path within area. No payload.",
+        "behavior": "MowingBehavior",
+        "payload_size": 0
+      },
+      {
+        "key": "0x03E0",
+        "name": "RESET_EMERGENCY",
+        "description": "Reset all emergency flags. No payload.",
+        "behavior": "root",
+        "payload_size": 0
+      }
+    ],
+    "sensors": [
+      {
+        "key": "0x0400",
+        "name": "V_CHARGE",
+        "description": "Charging voltage from LL board. Payload: single float32 in volts.",
+        "data_unit": "FLOAT32",
+        "payload_size": 4,
+        "unit": "V"
+      },
+      {
+        "key": "0x0401",
+        "name": "V_BATTERY",
+        "description": "Battery voltage from LL board. Payload: single float32 in volts.",
+        "data_unit": "FLOAT32",
+        "payload_size": 4,
+        "unit": "V"
+      },
+      {
+        "key": "0x0402",
+        "name": "BATTERY_SOC",
+        "description": "Battery state of charge. Payload: single float32 as percentage (0-100).",
+        "data_unit": "FLOAT32",
+        "payload_size": 4,
+        "unit": "%"
+      },
+      {
+        "key": "0x0403",
+        "name": "BATTERY_CURRENT",
+        "description": "Battery current from LL board. Payload: single float32 in amps (charging positive, discharging negative).",
+        "data_unit": "FLOAT32",
+        "payload_size": 4,
+        "unit": "A"
+      },
+      {
+        "key": "0x0404",
+        "name": "BATTERY_TEMPERATURE",
+        "description": "Battery temperature. Payload: single float32 in degrees Celsius.",
+        "data_unit": "FLOAT32",
+        "payload_size": 4,
+        "unit": "deg.C"
+      },
+      {
+        "key": "0x0405",
+        "name": "REAR_ESC_TEMPERATURE",
+        "description": "Rear ESC PCB temperature. Payload: single float32 in degrees Celsius.",
+        "data_unit": "FLOAT32",
+        "payload_size": 4,
+        "unit": "deg.C"
+      },
+      {
+        "key": "0x0408",
+        "name": "FRONT_ESC_TEMPERATURE",
+        "description": "Front ESC PCB temperature. Payload: single float32 in degrees Celsius.",
+        "data_unit": "FLOAT32",
+        "payload_size": 4,
+        "unit": "deg.C"
+      },
+      {
+        "key": "0x040B",
+        "name": "MOW_ESC_TEMPERATURE",
+        "description": "Mowing ESC PCB temperature. Payload: single float32 in degrees Celsius.",
+        "data_unit": "FLOAT32",
+        "payload_size": 4,
+        "unit": "deg.C"
+      },
+      {
+        "key": "0x040C",
+        "name": "MOW_MOTOR_TEMPERATURE",
+        "description": "Mowing motor temperature. Payload: single float32 in degrees Celsius.",
+        "data_unit": "FLOAT32",
+        "payload_size": 4,
+        "unit": "deg.C"
+      },
+      {
+        "key": "0x040D",
+        "name": "MOW_MOTOR_CURRENT",
+        "description": "Mowing motor current. Payload: single float32 in amps.",
+        "data_unit": "FLOAT32",
+        "payload_size": 4,
+        "unit": "A"
+      },
+      {
+        "key": "0x040E",
+        "name": "MOW_MOTOR_RPM",
+        "description": "Mowing motor rotational speed. Payload: single float32 in RPM.",
+        "data_unit": "FLOAT32",
+        "payload_size": 4,
+        "unit": "rpm"
+      },
+      {
+        "key": "0x040F",
+        "name": "GPS_ACCURACY",
+        "description": "GPS horizontal accuracy (HDOP/accuracy estimate). Payload: single float32 in meters.",
+        "data_unit": "FLOAT32",
+        "payload_size": 4,
+        "unit": "m"
+      },
+      {
+        "key": "0x0410",
+        "name": "RSSI",
+        "description": "Radio signal strength. Payload: single float32 in dBm (negative value).",
+        "data_unit": "FLOAT32",
+        "payload_size": 4,
+        "unit": "dBm"
+      },
+      {
+        "key": "0x0411",
+        "name": "SURFACE_ANGLE",
+        "description": "Tilt angle from gravity vector (slope). Payload: single float32 in degrees.",
+        "data_unit": "FLOAT32",
+        "payload_size": 4,
+        "unit": "deg"
+      }
+    ],
+    "telemetry": [
+      {
+        "key": "0x0800",
+        "name": "POSITION_3D",
+        "description": "Robot 3D position from odometry. Payload: 3x float32 [x, y, z] in meters (little-endian).",
+        "data_unit": "FLOAT32",
+        "payload_size": 12,
+        "unit": "m",
+        "fields": [
+          { "offset_bytes": 0, "name": "x", "type": "float32", "description": "X position in meters" },
+          { "offset_bytes": 4, "name": "y", "type": "float32", "description": "Y position in meters" },
+          { "offset_bytes": 8, "name": "z", "type": "float32", "description": "Z position in meters" }
+        ]
+      },
+      {
+        "key": "0x0801",
+        "name": "ORIENTATION_QUAT",
+        "description": "Robot orientation as quaternion. Payload: 4x float32 [x, y, z, w] (little-endian).",
+        "data_unit": "FLOAT32",
+        "payload_size": 16,
+        "fields": [
+          { "offset_bytes": 0, "name": "x", "type": "float32", "description": "Quaternion X component" },
+          { "offset_bytes": 4, "name": "y", "type": "float32", "description": "Quaternion Y component" },
+          { "offset_bytes": 8, "name": "z", "type": "float32", "description": "Quaternion Z component" },
+          { "offset_bytes": 12, "name": "w", "type": "float32", "description": "Quaternion W component" }
+        ]
+      },
+      {
+        "key": "0x0802",
+        "name": "BATTERY_PERCENTAGE",
+        "description": "Battery level as integer percentage. Payload: single uint8 (0-100).",
+        "data_unit": "BYTE",
+        "payload_size": 1,
+        "unit": "%"
+      },
+      {
+        "key": "0x0803",
+        "name": "GPS_PERCENTAGE",
+        "description": "GPS signal quality as percentage. Payload: single uint8 (0-100).",
+        "data_unit": "BYTE",
+        "payload_size": 1,
+        "unit": "%"
+      },
+      {
+        "key": "0x0804",
+        "name": "IS_CHARGING",
+        "description": "Charging state. Payload: single bool (0=false, 1=true).",
+        "data_unit": "BOOL",
+        "payload_size": 1
+      },
+      {
+        "key": "0x0805",
+        "name": "EMERGENCY_BITMASK",
+        "description": "32-bit emergency bitmask. Payload: uint32 little-endian. Upper 16 bits (16-31) = high-level ROS emergency. Lower 16 bits (0-15) = low-level LL board emergency. HL and LL use DIFFERENT bit mappings -- see enum 'emergency_bits'.",
+        "data_unit": "INT32",
+        "payload_size": 4,
+        "bitmask": "emergency_bits",
+        "fields": [
+          { "offset_bytes": 0, "name": "emergency_low_level", "type": "uint16", "description": "LL board emergency bitmask (bits 0-15 of uint32)" },
+          { "offset_bytes": 2, "name": "emergency_high_level", "type": "uint16", "description": "ROS high-level emergency bitmask (bits 16-31 of uint32)" }
+        ]
+      },
+      {
+        "key": "0x0806",
+        "name": "ACTION_PROGRESS",
+        "description": "Current action progress percentage. Payload: single uint8 (0-100).",
+        "data_unit": "BYTE",
+        "payload_size": 1,
+        "unit": "%"
+      },
+      {
+        "key": "0x0807",
+        "name": "CURRENT_STATE",
+        "description": "Current robot behavior state. Payload: raw uint8 from high_level_status.state (no string conversion). See enum 'robot_state' for value mapping.",
+        "data_unit": "BYTE",
+        "payload_size": 1,
+        "enum": "robot_state"
+      },
+      {
+        "key": "0x0808",
+        "name": "CURRENT_JOB",
+        "description": "Current mowing job position. Payload: 3x int16 little-endian [current_area, current_path, current_pose_index] packed sequentially (6 bytes total).",
+        "data_unit": "INT16",
+        "payload_size": 6,
+        "fields": [
+          { "offset_bytes": 0, "name": "current_area", "type": "int16", "description": "Current mowing area index" },
+          { "offset_bytes": 2, "name": "current_path", "type": "int16", "description": "Current path index within area" },
+          { "offset_bytes": 4, "name": "current_pose_index", "type": "int16", "description": "Current pose index along path" }
+        ]
+      }
+    ]
+  }
+}
